@@ -253,4 +253,14 @@ def create_app():
             "message": "Welcome to ReelVerse API 🚀"
         }
 
+    # ==========================
+    # Health Check
+    # ==========================
+    # A light page for uptime checks and for the website to wake this server
+    # up. It does not touch the database.
+
+    @app.route("/api/health")
+    def health():
+        return {"status": "ok", "service": "reelverse"}
+
     return app

@@ -39,15 +39,60 @@ window.__reelverseOriginalFetch = originalFetch;
 let renewing = null;
 
 
+// The free hosting puts the backend to sleep when nobody visits. The first
+// request after a quiet spell can fail (network error, or 502/503/504) while
+// it wakes up, which takes up to about a minute. Reading requests (GET) are
+// therefore tried again a few times. Other requests are never repeated, so
+// nothing is saved twice.
+const WAKE_TRIES = 8;
+const WAKE_PAUSE_MS = 5000;
+
+function waitFor(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+
+function isReadRequest(init) {
+  const method = String((init && init.method) || "GET").toUpperCase();
+
+  return method === "GET";
+}
+
+
+async function sendWithWakeRetry(url, init) {
+  if (!isReadRequest(init)) {
+    return originalFetch(url, init);
+  }
+
+  for (let attempt = 1; attempt <= WAKE_TRIES; attempt++) {
+    const lastTry = attempt === WAKE_TRIES;
+
+    try {
+      const response = await originalFetch(url, init);
+
+      if (![502, 503, 504].includes(response.status) || lastTry) {
+        return response;
+      }
+    } catch (error) {
+      if (lastTry || (init && init.signal && init.signal.aborted)) {
+        throw error;
+      }
+    }
+
+    await waitFor(WAKE_PAUSE_MS);
+  }
+}
+
+
 // Sends the request, pointing "/api/..." at the hosted backend if set.
 function send(input, init) {
   if (API_BASE) {
     if (typeof input === "string" && input.startsWith("/api/")) {
-      return originalFetch(API_BASE + input.slice(4), init);
+      return sendWithWakeRetry(API_BASE + input.slice(4), init);
     }
 
     if (input instanceof URL && input.pathname.startsWith("/api/")) {
-      return originalFetch(
+      return sendWithWakeRetry(
         API_BASE + input.pathname.slice(4) + input.search,
         init
       );
@@ -55,6 +100,15 @@ function send(input, init) {
   }
 
   return originalFetch(input, init);
+}
+
+
+// As soon as the website opens, knock on the backend's door so it starts
+// waking up while the page is still being drawn.
+if (API_BASE) {
+  originalFetch(API_BASE + "/api/health", {
+    mode: "no-cors",
+  }).catch(() => {});
 }
 
 
